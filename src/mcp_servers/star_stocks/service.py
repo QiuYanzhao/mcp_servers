@@ -2,6 +2,7 @@
 题材标志性个股（star_stocks）MCP 服务
 
 按使用场景提供查询、新增、更新、删除工具。
+数据结构为「炒作方向（题材）→ 个股」两层，不含细分方向。
 """
 
 import logging
@@ -10,8 +11,6 @@ from typing import Literal
 from star_stocks.database import db_session
 from star_stocks.models import ThemeStock
 from star_stocks.schemas import (
-    SubDirectionCreate,
-    SubDirectionOut,
     ThemeCreate,
     ThemeMcpUpdate,
     ThemeOut,
@@ -23,7 +22,6 @@ from star_stocks.schemas import (
 )
 from star_stocks.services.mcp_query import McpQueryService
 from star_stocks.services import (
-    SubDirectionService,
     ThemeService,
     ThemeStockService,
 )
@@ -34,14 +32,14 @@ from .helpers import err, ok
 logger = logging.getLogger(__name__)
 
 RoleType = Literal["main_line", "rotation", "normal"]
-StockType = Literal["权重", "身位股", "人气股", "中军", "涨停个股"]
+StockType = Literal["身位板", "中军", "空间龙"]
 
 
 class StarStocksService(BaseMCPServer):
     """star_stocks 数据维护 MCP 服务。"""
 
     def __init__(self):
-        super().__init__("star-stocks", "2.1.0")
+        super().__init__("star-stocks", "2.2.0")
         self.register_tools()
         logger.info("star_stocks MCP 服务初始化完成")
 
@@ -49,21 +47,10 @@ class StarStocksService(BaseMCPServer):
         # ── 查询 ──
 
         @self._tool()
-        def list_themes_with_sub_directions() -> str:
-            """查询所有题材及包含的细分方向（不含个股），细分方向按评分从高到低排序（只读）。"""
-            try:
-                with db_session() as db:
-                    data = McpQueryService.list_themes_with_sub_directions(db)
-                    return ok(data)
-            except Exception as e:
-                logger.exception("list_themes_with_sub_directions failed")
-                return err(str(e))
-
-        @self._tool()
         def list_main_rotation_trees() -> str:
             """
-            查询主线与轮动题材的完整树（题材 → 细分方向 → 个股）。
-            主线在前、轮动在后；细分方向与个股均按评分降序（只读）。
+            查询主线与轮动题材的完整树（题材 → 个股）。
+            主线在前、轮动在后；个股按评分降序（只读）。
             """
             try:
                 with db_session() as db:
@@ -76,8 +63,8 @@ class StarStocksService(BaseMCPServer):
         @self._tool()
         def get_theme_tree(theme_id: int) -> str:
             """
-            查询指定题材的完整树（题材 → 细分方向 → 个股）。
-            细分方向与个股均按评分降序（只读）。
+            查询指定题材的完整树（题材 → 个股）。
+            个股按评分降序（只读）。
             """
             try:
                 with db_session() as db:
@@ -114,32 +101,18 @@ class StarStocksService(BaseMCPServer):
                 return err(str(e))
 
         @self._tool()
-        def create_sub_direction(theme_id: int, name: str) -> str:
-            """向指定题材下新增细分方向（不可设置评分）。"""
-            try:
-                data = SubDirectionCreate(theme_id=theme_id, name=name)
-                with db_session() as db:
-                    sub = SubDirectionService.create(db, data)
-                    return ok(SubDirectionOut.model_validate(sub))
-            except Exception as e:
-                logger.exception("create_sub_direction failed")
-                return err(str(e))
-
-        @self._tool()
         def create_theme_stock(
+            theme_id: int,
             stock_type: StockType,
             code: str,
             name: str,
-            theme_id: int | None = None,
-            sub_direction_id: int | None = None,
             is_distinctive: bool = False,
             remark: str | None = None,
         ) -> str:
-            """向题材或细分方向下新增个股。theme_id 与 sub_direction_id 二选一（不可设置评分）。"""
+            """向指定题材下新增个股（不可设置评分）。"""
             try:
                 data = ThemeStockCreate(
                     theme_id=theme_id,
-                    sub_direction_id=sub_direction_id,
                     code=code,
                     name=name,
                     stock_type=stock_type,
@@ -184,7 +157,7 @@ class StarStocksService(BaseMCPServer):
             is_distinctive: bool | None = None,
             remark: str | None = None,
         ) -> str:
-            """更新个股：仅允许修改备注、类型、是否最具辨识度（不可修改评分）。"""
+            """更新个股：仅允许修改备注、角色、是否最具辨识度（不可修改评分）。"""
             try:
                 fields = {
                     "stock_type": stock_type,
@@ -210,7 +183,7 @@ class StarStocksService(BaseMCPServer):
 
         @self._tool()
         def delete_theme_stock(entry_id: int) -> str:
-            """删除细分方向或题材下的指定个股条目。"""
+            """删除题材下的指定个股条目（会归档到题材库）。"""
             try:
                 with db_session() as db:
                     if not db.get(ThemeStock, entry_id):
@@ -222,21 +195,8 @@ class StarStocksService(BaseMCPServer):
                 return err(str(e))
 
         @self._tool()
-        def delete_sub_direction(sub_direction_id: int) -> str:
-            """删除指定细分方向（一并删除其下关联个股）。"""
-            try:
-                with db_session() as db:
-                    if not SubDirectionService.get(db, sub_direction_id):
-                        return err(f"细分方向 {sub_direction_id} 不存在")
-                    SubDirectionService.delete(db, sub_direction_id)
-                    return ok({"deleted": True, "sub_direction_id": sub_direction_id})
-            except Exception as e:
-                logger.exception("delete_sub_direction failed")
-                return err(str(e))
-
-        @self._tool()
         def delete_theme(theme_id: int) -> str:
-            """删除指定题材（一并删除关联细分方向与个股）。"""
+            """删除指定题材（一并删除其下关联个股）。"""
             try:
                 with db_session() as db:
                     if not ThemeService.get_theme(db, theme_id):
