@@ -6,15 +6,18 @@ MCP（Model Context Protocol）服务器集合，提供 A 股行情数据、开�
 
 ### A股行情数据服务（stock-market-service）
 
-基于 mootdx（通达信数据接口）提供 A 股市场数据：
+基于 eltdx（通达信数据接口）提供 A 股市场数据：
 
 | 工具 | 说明 |
 |------|------|
-| `get_minute_kline` | 1 分钟 K 线数据，适用于观察单日分时走势与量能 |
-| `get_daily_kline` | 日 K 线数据，含 5/10/20 日均线、涨跌停价格、流通市值 |
+| `get_minute_kline` / `get_minute_kline_batch` | 1 分钟 K 线数据，适用于观察单日分时走势与量能 |
+| `get_daily_kline` | 日 K 线数据，含 5/10/20 日均线、涨跌停价格 |
 | `get_stock_quote` | 股票实时行情快照 |
+| `get_intraday_chart` | 分时走势（价格 + 均价线 + 每分钟成交量） |
 
 支持通过股票代码或名称查询，自动识别板块涨跌停比例（主板 ±10%、科创/创业板 ±20%、北交所 ±30%、ST ±5%），数据均做前复权处理。
+
+以上工具均返回最新流通市值字段：`float_market_value_yi`（流通市值，亿元）与 `float_shares_as_of`（股本快照日）。口径为最新价 × 最新流通股本，指数代码返回 null。
 
 ### 开盘红平台行情数据服务（kph-market-data）
 

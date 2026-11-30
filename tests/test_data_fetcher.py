@@ -200,7 +200,7 @@ class TestMinuteDataBatch:
         """批量失败隔离：单只失败进入 errors，其余正常返回"""
         from mcp_servers.stock_market.data_fetcher import NonRetryableError
 
-        def fake_payload(self, symbol, date="", adaptive_threshold=1.0, stock_name=""):
+        def fake_payload(self, symbol, date="", adaptive_threshold=1.0, stock_name="", float_shares=None):
             if symbol == "999999":
                 raise NonRetryableError("模拟失败")
             return {
@@ -208,6 +208,8 @@ class TestMinuteDataBatch:
                 "date": date,
                 "frequency": "adaptive_1min",
                 "count": 2,
+                "float_market_value_yi": None,
+                "float_shares_as_of": None,
                 "data": [
                     {"time": "09:31", "open": 1.0, "high": 1.0, "low": 1.0,
                      "close": 1.0, "volume": 100, "change_pct": 0.0, "type": "open"},

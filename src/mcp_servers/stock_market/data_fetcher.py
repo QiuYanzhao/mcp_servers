@@ -5,6 +5,7 @@ A股行情数据获取模块
 - 1分钟K线数据（单日，服务器端前复权）
 - 日K数据（含均线、涨跌停；昨收取服务器自带 last_close）
 - 分时走势（价格 + 服务器均价线 + 每分钟成交量）
+- 最新流通市值（最新价 × 最新流通股本，输出亿元）
 - 服务器自动探测和故障转移
 
 复权口径：日K与分钟K均由 eltdx 直接请求 adjust='qfq'，由服务器返回前复权数据，
@@ -121,6 +122,13 @@ class EltdxQuotes:
             "amount": float(s.amount),
         }])
 
+    def finance_batch(self, codes):
+        """基础财务信息（含流通股本），透传 eltdx corporate.finance_batch。
+
+        单次请求可覆盖多个代码（实测 30 只约 40ms），返回 FinanceBatch。
+        """
+        return self._client.corporate.finance_batch(codes)
+
     def intraday(self, symbol: str, trading_date: Optional[str] = None):
         """分时走势（原生接口）：传交易日取历史分时，不传取最近交易时段。
 
@@ -161,6 +169,13 @@ MAX_RETRY_COUNT = 3
 # 行情类中间结果缓存有效期（秒）：服务常驻进程，跨交易日需能刷新到最新一根
 CACHE_TTL_SECONDS = 60
 
+# 流通股本自动查询哨兵：批量接口预取股本后显式传入（传 None 表示该股无股本数据）
+_AUTO_SHARES = object()
+
+# 单只 A 股流通股本上限（股）：工商银行流通股本约 2696 亿股，指数代码会返回
+# 成分股加总的万亿级数值（如 399001 → 2.47e12），用该阈值把指数挡掉
+MAX_PLAUSIBLE_FLOAT_SHARES = 1e12
+
 
 class StockDataFetcher:
     """
@@ -186,6 +201,9 @@ class StockDataFetcher:
         # 日K缓存（服务器前复权，含 last_close/shares）：symbol -> (写入时刻, DataFrame)
         # 供昨收取数、均线补数复用，避免每次请求重复拉取
         self._daily_cache: Dict[str, Tuple[float, pd.DataFrame]] = {}
+        # 流通股本缓存：symbol -> (缓存日期 YYYY-MM-DD, (股本股数, 财务快照日) 或 None)
+        # 股本盘中不变，按自然日失效；None 表示当日已确认取不到（避免反复请求主站）
+        self._float_shares_cache: Dict[str, Tuple[str, Optional[Tuple[int, str]]]] = {}
         self._load_stock_list()
 
         if use_server_manager:
@@ -518,6 +536,11 @@ class StockDataFetcher:
                 "meta": {"total": len(stocks), "success": 0, "failed": 1, "workers": 0, "nodes": nodes},
             }
 
+        # 一次请求取齐整批流通股本（主线程），随后透传给各 worker，避免逐只查询
+        shares_map = self._prefetch_float_shares(
+            [str(stock.get("code", "")).strip() for stock in stocks]
+        )
+
         def _fetch(idx: int, stock: Dict):
             code = str(stock.get("code", "")).strip()
             name = str(stock.get("name", "")).strip()
@@ -530,7 +553,13 @@ class StockDataFetcher:
                 try:
                     # 每线程独立 fetcher + 固定服务器模式，天然线程隔离
                     fetcher = StockDataFetcher(server=node, use_server_manager=False)
-                    data = fetcher._fetch_minute_payload(code, batch_day, adaptive_threshold, name)
+                    data = fetcher._fetch_minute_payload(
+                        code,
+                        batch_day,
+                        adaptive_threshold,
+                        name,
+                        shares_map.get(code),
+                    )
                     with lock:
                         results.append(
                             {
@@ -540,6 +569,8 @@ class StockDataFetcher:
                                 "date": data.get("date", batch_day),
                                 "frequency": data.get("frequency", ""),
                                 "count": data.get("count", 0),
+                                "float_market_value_yi": data.get("float_market_value_yi"),
+                                "float_shares_as_of": data.get("float_shares_as_of"),
                                 "data": data.get("data", []),
                             }
                         )
@@ -682,9 +713,17 @@ class StockDataFetcher:
             return {"error": str(e), "data": []}
 
     def _fetch_minute_payload(
-        self, symbol: str, date: str = "", adaptive_threshold: float = 1.0, stock_name: str = ""
+        self,
+        symbol: str,
+        date: str = "",
+        adaptive_threshold: float = 1.0,
+        stock_name: str = "",
+        float_shares=_AUTO_SHARES,
     ) -> Dict:
-        """获取目标交易日分钟线（异常向外抛，供批量接口区分是否值得换节点重试）。"""
+        """获取目标交易日分钟线（异常向外抛，供批量接口区分是否值得换节点重试）。
+
+        float_shares: 批量接口预先取好的股本（_AUTO_SHARES 表示自行查询）
+        """
         client = self._get_client()
         day_str, is_default = self._normalize_target_day(date)
 
@@ -724,6 +763,13 @@ class StockDataFetcher:
         if not data_list:
             raise NonRetryableError(f"{symbol} 在 {day_str} 无分钟数据")
 
+        # 当日流通市值：按当日最后一根分钟收盘价 × 最新流通股本（历史日期返回 null）
+        if float_shares is _AUTO_SHARES:
+            float_shares = self._get_float_shares(symbol)
+        cap_fields = self._market_cap_fields(
+            float_shares, float(df["close"].iloc[-1]), day_str
+        )
+
         # 抽点（adaptive_threshold 非 None 即抽点；0 保留全部点）
         if adaptive_threshold is not None:
             logger.info("对%s在%s应用自适应提取，阈值: %s%%", symbol, day_str, adaptive_threshold)
@@ -739,6 +785,7 @@ class StockDataFetcher:
                 "frequency": "adaptive_1min",
                 "count": len(data_list),
                 "prev_close": pre_close,
+                **cap_fields,
                 "data": data_list,
             }
 
@@ -749,6 +796,7 @@ class StockDataFetcher:
             "frequency": "1min",
             "count": len(data_list),
             "prev_close": pre_close,
+            **cap_fields,
             "data": data_list,
         }
 
@@ -868,6 +916,120 @@ class StockDataFetcher:
         self._daily_cache[symbol] = (time.monotonic(), df)
         return df
 
+    def _get_float_shares(self, symbol: str) -> Optional[Tuple[int, str]]:
+        """最新流通股本（股）与财务快照日，按自然日缓存。
+
+        数据来源为通达信 7709 财务基础信息（client.corporate.finance_batch，
+        流通股本原始值单位为万股，模型已换算为股）。指数代码、退市/无数据代码
+        会返回 0 或成分股加总的万亿级数值，统一按 None 处理；任何异常也只降级
+        为 None，不影响 K 线等主数据返回。
+
+        Returns:
+            (流通股本股数, 财务快照日 YYYY-MM-DD)；取不到返回 None
+        """
+        today = datetime.now().strftime("%Y-%m-%d")
+        cached = self._float_shares_cache.get(symbol)
+        if cached and cached[0] == today:
+            return cached[1]
+
+        result: Optional[Tuple[int, str]] = None
+        try:
+            batch = self._get_client().finance_batch(symbol)
+            records = getattr(batch, "records", None) or ()
+            record = records[0] if records else None
+            if record is not None:
+                code_matches = str(getattr(record, "code", "")) == symbol.strip()[-6:]
+                shares = float(getattr(record, "circulating_shares", 0) or 0)
+                if code_matches and 0 < shares < MAX_PLAUSIBLE_FLOAT_SHARES:
+                    result = (int(round(shares)), str(getattr(record, "updated_date", "")))
+        except Exception as e:
+            logger.warning("获取%s的流通股本失败（流通市值字段将为 null）: %s", symbol, e)
+
+        self._float_shares_cache[symbol] = (today, result)
+        return result
+
+    def _prefetch_float_shares(
+        self, symbols: List[str]
+    ) -> Dict[str, Optional[Tuple[int, str]]]:
+        """批量取流通股本（一次请求覆盖全部代码，实测 30 只约 40ms）。
+
+        批量接口下每个 worker 线程是独立连接，逐只查询会放大成 N 次主站请求，
+        因此先在主线程取齐再透传。命中自然日缓存的不再请求。
+
+        Returns:
+            {代码: (股本股数, 快照日) 或 None}
+        """
+        today = datetime.now().strftime("%Y-%m-%d")
+        resolved: Dict[str, Optional[Tuple[int, str]]] = {}
+        pending: List[str] = []
+        for symbol in symbols:
+            cached = self._float_shares_cache.get(symbol)
+            if cached and cached[0] == today:
+                resolved[symbol] = cached[1]
+            else:
+                pending.append(symbol)
+
+        if pending:
+            by_code: Dict = {}
+            try:
+                batch = self._get_client().finance_batch(pending)
+                for record in getattr(batch, "records", None) or ():
+                    by_code[str(getattr(record, "code", ""))] = record
+            except Exception as e:
+                logger.warning("批量获取流通股本失败（流通市值字段将为 null）: %s", e)
+
+            for symbol in pending:
+                record = by_code.get(symbol.strip()[-6:])
+                value: Optional[Tuple[int, str]] = None
+                if record is not None:
+                    shares = float(getattr(record, "circulating_shares", 0) or 0)
+                    if 0 < shares < MAX_PLAUSIBLE_FLOAT_SHARES:
+                        value = (
+                            int(round(shares)),
+                            str(getattr(record, "updated_date", "")),
+                        )
+                resolved[symbol] = value
+                self._float_shares_cache[symbol] = (today, value)
+        return resolved
+
+    def _market_cap_fields(
+        self,
+        shares: Optional[Tuple[int, str]],
+        price: float = 0.0,
+        day_str: str = "",
+    ) -> Dict:
+        """流通市值输出字段（亿元）。
+
+        Args:
+            shares: _get_float_shares() 的返回值
+            price: 计算基准价（最新价或最新一根收盘价）
+            day_str: 若传入，则仅当该日就是最近交易日时才计算；历史日期的价格
+                与「当前股本」口径不一致，直接返回 null 字段，避免混口径
+
+        Returns:
+            含 float_market_value_yi（亿元）/ float_shares_as_of（股本快照日）
+            的字典，取不到时均为 None
+        """
+        empty = {
+            "float_market_value_yi": None,
+            "float_shares_as_of": None,
+        }
+        if not shares or not price:
+            return empty
+        if day_str:
+            try:
+                latest = trading_calendar.latest_trading_day().isoformat()
+            except Exception:
+                latest = ""
+            if latest and day_str != latest:
+                return empty
+
+        share_count, as_of = shares
+        return {
+            "float_market_value_yi": round(share_count * float(price) / 1e8, 2),
+            "float_shares_as_of": as_of,
+        }
+
     def get_intraday_chart(self, symbol: str, date: str = "") -> Dict:
         """
         获取指定交易日分时走势（价格 + 均价线 + 每分钟成交量）
@@ -948,6 +1110,10 @@ class StockDataFetcher:
             "frequency": "intraday",
             "count": len(data),
             "prev_close": prev_close,
+            # 当日流通市值按最后一个分时点价格计算（盘中即最新价）；历史分时不返回
+            **self._market_cap_fields(
+                self._get_float_shares(symbol), float(points[-1].price), day_str
+            ),
             "data": data,
         }
 
@@ -993,6 +1159,12 @@ class StockDataFetcher:
 
             close_col = "close"
             vol_col = "volume" if "volume" in df.columns else "vol"
+
+            # 最新流通市值：最新一根日K收盘价 × 最新流通股本。
+            # 服务端前复权以最新价为锚点，最新一根复权价即真实价，无需另取不复权日K。
+            cap_fields = self._market_cap_fields(
+                self._get_float_shares(symbol), float(df[close_col].iloc[-1])
+            )
 
             # 计算均线
             if include_ma:
@@ -1099,11 +1271,13 @@ class StockDataFetcher:
                 "frequency": "daily",
                 "count": len(data_list),
                 "adjust": "qfq",  # 前复权
+                **cap_fields,
                 "indicators": {
                     "ma": ["ma5", "ma10", "ma20"] if include_ma else [],
                     "pre_close": True,
                     "pre_close_source": "server_last_close",
                     "volume_unit": {"volume": "手", "shares": "股"},
+                    "market_cap": "最新一根收盘价 × 最新流通股本（亿元）",
                     "limit": ["limit_up", "limit_down", "is_limit_up", "is_limit_down"]
                     if include_limit
                     else [],
@@ -1270,6 +1444,7 @@ class StockDataFetcher:
                 "low": round(float(row.get("low", 0)), 2),
                 "volume": int(row.get("vol", row.get("volume", 0))),
                 "amount": round(float(row.get("amount", 0)), 2),
+                **self._market_cap_fields(self._get_float_shares(symbol), price),
             }
 
         try:

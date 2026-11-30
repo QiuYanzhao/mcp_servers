@@ -5,6 +5,7 @@ A股行情数据MCP服务
 - 1分钟K线数据（单日K线形状、量能，服务器端前复权）
 - 日K数据（含5/10/20日均线、涨跌停、昨收、成交量股/手）
 - 分时走势（价格 + 服务器均价线 + 每分钟成交量）
+- 最新流通市值（最新价 × 最新流通股本，返回亿元）
 - 服务器自动探测和故障转移
 """
 
@@ -73,6 +74,8 @@ class StockMarketService(BaseMCPServer):
             """
             获取单只股票指定交易日的1分钟K线（分时形状与量能，前复权）。
             date 格式 YYYY-MM-DD，留空=最近交易日；adaptive_threshold 默认1.0即抽点（只保留关键转折点），传0保留全量点。
+            顶层含 float_market_value_yi(当日流通市值,亿元)、float_shares_as_of(股本快照日)；
+            流通市值按当日最后一根收盘价 × 最新流通股本计算，查询历史日期时为空（股本为当前快照口径）。
             """
             try:
                 symbol = self._data_fetcher.resolve_stock_code(stock_code, stock_name)
@@ -88,6 +91,7 @@ class StockMarketService(BaseMCPServer):
             """
             批量获取多只股票同一交易日的1分钟K线（5线程并发，单只失败不影响其余）。
             stocks 每项 {“code”：“600602”,“name”：“云赛智联”}，单次最多30只；date 留空=最近交易日。
+            results 每项含 float_market_value_yi(亿元)、float_shares_as_of(股本快照日)（同 1分钟K线口径）。
             """
             try:
                 if not stocks:
@@ -129,6 +133,8 @@ class StockMarketService(BaseMCPServer):
             """
             获取股票日K线（前复权，含 ma5/ma10/ma20、涨跌停价与是否涨跌停）。
             返回字段：datetime/open/high/low/close/volume(手)/shares(股)/amount/ma5/ma10/ma20/pre_close(服务器昨收)/limit_up/limit_down/is_limit_up/is_limit_down。
+            顶层另含 float_market_value_yi(最新流通市值,亿元)、float_shares_as_of(股本快照日)：
+            按最新一根日K收盘价 × 最新流通股本计算，逐根历史市值不返回。
             count 默认120；stock_code 或 stock_name 二选一，优先 stock_code。
             """
             try:
@@ -143,7 +149,7 @@ class StockMarketService(BaseMCPServer):
         @self._tool(structured_output=False)
         def get_stock_quote(stock_code: str = "", stock_name: str = "") -> str:
             """
-            获取股票实时行情。
+            获取股票实时行情（含 float_market_value_yi 流通市值亿元、float_shares_as_of 股本快照日）。
             stock_code 或 stock_name 二选一，优先 stock_code。
             """
             try:
@@ -160,6 +166,8 @@ class StockMarketService(BaseMCPServer):
             """
             获取单只股票分时走势（价格曲线 + 均价线 + 每分钟成交量，当日/历史均可）。
             返回字段：prev_close(昨收)、time、price、avg_price(服务器均价线，历史分时为 null)、volume(手)、change_pct。
+            顶层另含 float_market_value_yi(亿元)、float_shares_as_of(股本快照日)：
+            当日流通市值按最后一个分时点价格计算，历史分时为空。
             date 格式 YYYY-MM-DD，留空=最近交易日。
             """
             try:
@@ -190,6 +198,7 @@ class StockMarketService(BaseMCPServer):
                         "1分钟K线数据（单日K线形状、量能，服务器端前复权）",
                         "日K数据（含5/10/20日均线、涨跌停、服务器昨收）",
                         "分时走势（价格 + 服务器均价线 + 每分钟成交量）",
+                        "最新流通市值（最新价 × 最新流通股本，亿元）",
                     ],
                     "data_source": "eltdx（通达信数据接口）",
                 },

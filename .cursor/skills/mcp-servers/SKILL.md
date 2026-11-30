@@ -27,7 +27,8 @@ description: >-
 | date | str | 否 | "" | 目标交易日 YYYY-MM-DD，留空=最近交易日；可回溯约 3 个交易日/页，按交易日自动翻页 |
 | adaptive_threshold | float | 否 | 1.0 | 自适应抽点阈值（%）；0=保留全部 240 个点 |
 
-- **返回字段**：`date`、`prev_close`、`count`、data 项：time、open、high、low、close、volume(手)、change_pct、type
+- **返回字段**：`date`、`prev_close`、`count`、`float_market_value_yi`(当日流通市值,亿元)、`float_shares_as_of`(股本快照日)、data 项：time、open、high、low、close、volume(手)、change_pct、type
+- **流通市值口径**：当日最后一根收盘价 × 最新流通股本；查询历史交易日时这两个字段为 null（股本只有当前快照）
 
 #### get_daily_kline
 获取日 K 线数据，含均线、涨跌停价格、服务器昨收。
@@ -39,10 +40,11 @@ description: >-
 | count | int | 否 | 120 | K 线条数 |
 
 - **返回字段**：datetime、open、high、low、close、volume(手)、shares(股)、amount、ma5、ma10、ma20、pre_close（服务器昨收）、limit_up、limit_down、is_limit_up、is_limit_down
+- **顶层另含**：`float_market_value_yi`(最新流通市值,亿元)、`float_shares_as_of`(股本快照日)；按最新一根收盘价 × 最新流通股本计算，逐根历史市值不返回（前复权价算历史市值会失真）
 - **涨跌停比例自动识别**：主板 ±10%、科创板(688)/创业板(300/301) ±20%、北交所(8开头) ±30%、ST ±5%
 
 #### get_stock_quote
-获取股票实时行情快照。
+获取股票实时行情快照，含 `float_market_value_yi`（亿元）、`float_shares_as_of`（按现价计算）。
 
 | 参数 | 类型 | 必填 | 默认 |
 |------|------|------|------|
@@ -58,7 +60,7 @@ description: >-
 | stock_name | str | 与 code 二选一 | "" | 股票名称 |
 | date | str | 否 | "" | 目标交易日 YYYY-MM-DD，留空=最近交易日 |
 
-- **返回字段**：`date`、`prev_close`、`count`、data 项：time、price、avg_price（服务器均价线，历史分时为 null）、volume(手)、change_pct
+- **返回字段**：`date`、`prev_close`、`count`、`float_market_value_yi`、`float_shares_as_of`（按最后一个分时点价格计算，历史分时为 null）、data 项：time、price、avg_price（服务器均价线，历史分时为 null）、volume(手)、change_pct
 - 与 `get_minute_kline` 的区别：分时给的是每分钟价格+均价线（画分时图用），分钟K给的是 OHLC（画K线用）；均价线不再需要本地累计成交额自算
 
 ---

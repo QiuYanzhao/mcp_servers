@@ -78,11 +78,14 @@ StockDataFetcher
 ├── get_minute_data()            # 单只分钟K（含自适应抽点）
 ├── _fetch_minute_payload()      # 分钟K payload 组装（异常向外抛，供批量区分是否重试）
 ├── get_minute_data_batch()      # 批量分钟K（多线程 + 独立节点）
-├── get_daily_kline()            # 日K + 均线 + 涨跌停 + shares
+├── get_daily_kline()            # 日K + 均线 + 涨跌停 + shares + 最新流通市值
 ├── get_intraday_chart()         # 分时（价格 + 均价线 + 每分钟量）
 ├── _fetch_intraday_payload()    # 分时 payload 组装
 ├── _fetch_intraday_series()     # latest→today，否则 history
-├── get_realtime_quote()         # 实时行情
+├── get_realtime_quote()         # 实时行情 + 最新流通市值
+├── _get_float_shares()          # 最新流通股本（7709 财务基础信息，自然日缓存）
+├── _prefetch_float_shares()     # 批量取股本（一次请求覆盖整批）
+├── _market_cap_fields()         # 流通市值字段组装（亿元）
 ├── extract_adaptive_kline()     # 自适应抽点（见第 9 节）
 ├── _finalize_output_fields()    # 输出字段裁剪（datetime→time、删 amount 等）
 ├── resolve_stock_code()         # code / name 二选一解析
@@ -171,7 +174,7 @@ MCP 服务定义类：`register_tools()`（5 个工具）、`register_resources(
 
 ### 4.3 get_daily_kline
 
-获取日 K 线数据，含均线、涨跌停价格、服务器昨收、成交量股/手。
+获取日 K 线数据，含均线、涨跌停价格、服务器昨收、成交量股/手、最新流通市值。
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -187,11 +190,14 @@ MCP 服务定义类：`register_tools()`（5 个工具）、`register_resources(
     "frequency": "daily",
     "count": 120,
     "adjust": "qfq",
+    "float_market_value_yi": 18319.95,
+    "float_shares_as_of": "2026-10-31",
     "indicators": {
         "ma": ["ma5", "ma10", "ma20"],
         "pre_close": true,
         "pre_close_source": "server_last_close",
         "volume_unit": {"volume": "手", "shares": "股"},
+        "market_cap": "最新一根收盘价 × 最新流通股本（亿元）",
         "limit": ["limit_up", "limit_down", "is_limit_up", "is_limit_down"]
     },
     "data": [
@@ -390,6 +396,24 @@ MCP 服务定义类：`register_tools()`（5 个工具）、`register_resources(
 | `is_limit_down` (bool) | 是否触及跌停价（仅 `new_low`） |
 
 > 已删除字段：`amount`、`change_pct_from_base`、`base_price`（由 `_finalize_output_fields()` 在处理完成后裁剪）。
+
+### 9.4 流通市值字段
+
+所有行情工具在响应顶层附加 2 个字段，取数链路为 `client.corporate.finance_batch()`（7709 财务基础信息，
+流通股本原始值单位万股，`circulating_shares` 已换算为股；股本仅在进程内参与计算，不作为输出字段）：
+
+| 字段 | 说明 |
+|------|------|
+| `float_market_value_yi` | 流通市值（亿元）= 基准价 × 流通股本 / 1e8 |
+| `float_shares_as_of` | 财务快照日，说明股本口径时点 |
+
+口径约定：
+
+1. **基准价**：日K 用最新一根收盘价（服务端前复权以最新价为锚点，最新一根复权价即真实价），
+   分时用最后一个分时点价格，实时行情用现价。**不做逐根历史市值**——用前复权价乘当前股本算历史市值会系统性低估。
+2. **当日限制**：分时/分钟线只有在查询「最近交易日」时返回市值，历史日期返回 null，避免历史价格与当前股本混口径。
+3. **指数过滤**：`full_code` 与请求代码不一致、或股本 ≥ 1e12 股（指数会返回成分股加总的万亿级数值）时返回 null。
+4. **失败降级**：财务接口异常只记 WARNING，市值字段为 null，不触发换节点重试，不影响 K 线主数据。
 
 ### 9.3 上下文占用优化
 
