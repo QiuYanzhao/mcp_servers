@@ -34,16 +34,14 @@ MCP（Model Context Protocol）服务器集合，提供 A 股行情数据、开�
 
 ### 题材个股管理服务（star-stocks）
 
-基于数据库的题材与个股 CRUD 服务，用于维护炒作方向、细分方向及关联个股的结构化数据：
+基于数据库的题材与个股 CRUD 服务，用于维护炒作方向及关联个股的结构化数据（「题材 → 个股」两层，无细分方向）：
 
 | 工具 | 说明 |
 |------|------|
-| `list_themes_with_sub_directions` | 查询所有题材及细分方向 |
 | `list_main_rotation_trees` | 查询主线与轮动题材完整树 |
 | `get_theme_tree` | 查询指定题材的完整树 |
 | `create_theme` / `update_theme` / `delete_theme` | 题材的增删改 |
-| `create_sub_direction` / `delete_sub_direction` | 细分方向的新增与删除（**不可**通过 MCP 设置/更新评分） |
-| `create_theme_stock` / `update_theme_stock` / `delete_theme_stock` | 个股条目的增删改（**不可**通过 MCP 设置/更新评分） |
+| `create_theme_stock` / `update_theme_stock` / `delete_theme_stock` | 个股条目的增删改（**不可**通过 MCP 设置/更新评分；删除会归档到题材库） |
 
 ## 代码架构
 
