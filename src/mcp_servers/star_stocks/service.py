@@ -39,7 +39,7 @@ class StarStocksService(BaseMCPServer):
     """star_stocks 数据维护 MCP 服务。"""
 
     def __init__(self):
-        super().__init__("star-stocks", "2.2.0")
+        super().__init__("star-stocks", "2.3.0")
         self.register_tools()
         logger.info("star_stocks MCP 服务初始化完成")
 
@@ -74,6 +74,66 @@ class StarStocksService(BaseMCPServer):
                     return ok(tree)
             except Exception as e:
                 logger.exception("get_theme_tree failed")
+                return err(str(e))
+
+        @self._tool()
+        def list_limit_up_pools() -> str:
+            """
+            查询涨停股池列表（按进行中优先、发酵日倒序）。
+            每个池返回 pool_id、题材名、发酵日 ferment_date（区分同一题材的不同炒作轮次）、
+            建池涨停家数、最近同步家数、池内个股数、已加入人气股池数、启停与最近运行状态。
+            """
+            try:
+                with db_session() as db:
+                    return ok(McpQueryService.list_limit_up_pools(db))
+            except Exception as e:
+                logger.exception("list_limit_up_pools failed")
+                return err(str(e))
+
+        @self._tool()
+        def list_limit_up_pool_stocks(pool_id: int, limit: int = 10) -> str:
+            """
+            查询指定涨停股池内的个股，按累计涨幅从大到小排序。
+            返回个股名称、代码、基准日（base_date）、累计涨幅（cumulative_pct，百分数）、
+            是否已加入人气股池（added_to_popular）。
+            limit 为单次返回条数，默认 10，取值 1~200。
+            """
+            try:
+                with db_session() as db:
+                    stocks = McpQueryService.list_limit_up_pool_stocks(db, pool_id, limit)
+                    if stocks is None:
+                        return err(f"涨停股池 {pool_id} 不存在")
+                    return ok(stocks)
+            except Exception as e:
+                logger.exception("list_limit_up_pool_stocks failed")
+                return err(str(e))
+
+        @self._tool()
+        def list_midforce_pools() -> str:
+            """
+            查询中军股池题材列表（按排序号）。
+            每个题材返回 theme_id、题材名、个股数、已加入人气股池数、备注。
+            """
+            try:
+                with db_session() as db:
+                    return ok(McpQueryService.list_midforce_pools(db))
+            except Exception as e:
+                logger.exception("list_midforce_pools failed")
+                return err(str(e))
+
+        @self._tool()
+        def list_midforce_pool_stocks(theme_id: int) -> str:
+            """
+            查询指定中军股池题材下的个股，仅返回个股名称与代码。
+            """
+            try:
+                with db_session() as db:
+                    stocks = McpQueryService.list_midforce_pool_stocks(db, theme_id)
+                    if stocks is None:
+                        return err(f"中军题材 {theme_id} 不存在")
+                    return ok(stocks)
+            except Exception as e:
+                logger.exception("list_midforce_pool_stocks failed")
                 return err(str(e))
 
         # ── 新增 ──

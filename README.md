@@ -40,6 +40,10 @@ MCP（Model Context Protocol）服务器集合，提供 A 股行情数据、开�
 |------|------|
 | `list_main_rotation_trees` | 查询主线与轮动题材完整树 |
 | `get_theme_tree` | 查询指定题材的完整树 |
+| `list_limit_up_pools` | 查询涨停股池列表（含发酵日，区分同题材的不同炒作轮次） |
+| `list_limit_up_pool_stocks` | 查询指定涨停池的个股（名称/代码/基准日/累计涨幅/是否已加入人气股池，按累计涨幅降序，`limit` 默认 10） |
+| `list_midforce_pools` | 查询中军股池题材列表 |
+| `list_midforce_pool_stocks` | 查询指定中军题材的个股（仅名称与代码） |
 | `create_theme` / `update_theme` / `delete_theme` | 题材的增删改 |
 | `create_theme_stock` / `update_theme_stock` / `delete_theme_stock` | 个股条目的增删改（**不可**通过 MCP 设置/更新评分；删除会归档到题材库） |
 

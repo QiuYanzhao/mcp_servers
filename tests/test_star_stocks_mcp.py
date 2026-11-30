@@ -9,6 +9,10 @@ from mcp_servers.star_stocks.service import StarStocksService
 EXPECTED_TOOLS = {
     "list_main_rotation_trees",
     "get_theme_tree",
+    "list_limit_up_pools",
+    "list_limit_up_pool_stocks",
+    "list_midforce_pools",
+    "list_midforce_pool_stocks",
     "create_theme",
     "create_theme_stock",
     "update_theme",
@@ -90,3 +94,66 @@ class TestStarStocksService:
 def test_start_script_exists():
     root = Path(__file__).resolve().parents[1]
     assert (root / "start_star_stocks_service.py").exists()
+
+    @patch("mcp_servers.star_stocks.service.db_session")
+    def test_list_limit_up_pools_returns_ferment_date(self, mock_db_session):
+        """涨停池列表必须带发酵日，用于区分同题材的不同轮次。"""
+        mock_db = MagicMock()
+        mock_db_session.return_value.__enter__.return_value = mock_db
+        payload = [
+            {
+                "pool_id": 7,
+                "theme_name": "机器人概念",
+                "ferment_date": "2026-11-27",
+                "stock_count": 56,
+            }
+        ]
+        with patch(
+            "mcp_servers.star_stocks.service.McpQueryService.list_limit_up_pools",
+            return_value=payload,
+        ):
+            service = StarStocksService()
+            fn = service.mcp._tool_manager._tools["list_limit_up_pools"].fn
+            data = json.loads(fn())
+            assert data[0]["ferment_date"] == "2026-11-27"
+
+    @patch("mcp_servers.star_stocks.service.db_session")
+    def test_list_limit_up_pool_stocks_defaults_limit_10(self, mock_db_session):
+        mock_db = MagicMock()
+        mock_db_session.return_value.__enter__.return_value = mock_db
+        with patch(
+            "mcp_servers.star_stocks.service.McpQueryService.list_limit_up_pool_stocks",
+            return_value=[],
+        ) as mocked:
+            service = StarStocksService()
+            fn = service.mcp._tool_manager._tools["list_limit_up_pool_stocks"].fn
+            result = fn(pool_id=7)
+            mocked.assert_called_once_with(mock_db, 7, 10)
+            assert result.strip() == "[]"
+
+    @patch("mcp_servers.star_stocks.service.db_session")
+    def test_list_limit_up_pool_stocks_not_found(self, mock_db_session):
+        mock_db = MagicMock()
+        mock_db_session.return_value.__enter__.return_value = mock_db
+        with patch(
+            "mcp_servers.star_stocks.service.McpQueryService.list_limit_up_pool_stocks",
+            return_value=None,
+        ):
+            service = StarStocksService()
+            fn = service.mcp._tool_manager._tools["list_limit_up_pool_stocks"].fn
+            result = fn(pool_id=999, limit=5)
+            assert '"error"' in result
+            assert "不存在" in result
+
+    @patch("mcp_servers.star_stocks.service.db_session")
+    def test_list_midforce_pool_stocks_only_code_and_name(self, mock_db_session):
+        mock_db = MagicMock()
+        mock_db_session.return_value.__enter__.return_value = mock_db
+        with patch(
+            "mcp_servers.star_stocks.service.McpQueryService.list_midforce_pool_stocks",
+            return_value=[{"name": "中际旭创", "code": "300308"}],
+        ):
+            service = StarStocksService()
+            fn = service.mcp._tool_manager._tools["list_midforce_pool_stocks"].fn
+            data = json.loads(fn(theme_id=1))
+            assert data == [{"name": "中际旭创", "code": "300308"}]

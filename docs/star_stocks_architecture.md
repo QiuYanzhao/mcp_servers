@@ -10,12 +10,12 @@
 
 | 类别 | 工具数 | 说明 |
 |------|--------|------|
-| 查询 | 2 | 主线+轮动树、单题材树 |
+| 查询 | 6 | 主线+轮动树、单题材树、涨停股池列表、涨停池个股、中军股池列表、中军池个股 |
 | 新增 | 2 | 题材、个股 |
 | 更新 | 2 | 题材角色/摘要；个股属性（备注/角色/辨识度，不含评分） |
 | 删除 | 2 | 个股（归档到题材库）、题材（级联个股） |
 
-服务版本：**2.2.0**（MCP 名称：`star-stocks`）
+服务版本：**2.3.0**（MCP 名称：`star-stocks`）
 
 > **评分说明**：查询结果包含 `score` 字段并按评分排序，但评分一律为只读——MCP 与 REST/Web 都不提供手工写分，评分由 star_stocks 的评分任务（`score_main_rotation_themes`）按题材/个股两个维度写入 `daily_score`。
 
@@ -37,7 +37,7 @@ mcpServers/
     ├── base.py                      # MCP 服务器基类
     └── star_stocks/
         ├── main.py                  # 进程入口
-        ├── service.py               # MCP 工具注册（8 个 tool）
+        ├── service.py               # MCP 工具注册（12 个 tool）
         └── helpers.py               # ok / err JSON 序列化
 
 star_stocks/                         # 业务项目（同级目录）
@@ -67,7 +67,7 @@ MCP 服务定义类：
 
 ```
 StarStocksService
-├── register_tools()    # 注册 8 个 MCP tool
+├── register_tools()    # 注册 12 个 MCP tool
 └── run()               # 启动服务
 ```
 
@@ -84,6 +84,10 @@ MCP 查询专用组装逻辑：
 McpQueryService
 ├── list_main_rotation_trees()          # 主线 + 轮动完整树
 ├── get_theme_tree(theme_id)            # 单题材完整树
+├── list_limit_up_pools()               # 涨停股池列表（含发酵日）
+├── list_limit_up_pool_stocks()         # 涨停池个股（按累计涨幅降序）
+├── list_midforce_pools()               # 中军股池题材列表
+├── list_midforce_pool_stocks()         # 中军池个股（仅名称 + 代码）
 ├── build_theme_tree()                  # 单题材树构建
 └── _load_tree_map()                    # 批量加载个股并打标签
 ```
@@ -94,6 +98,10 @@ McpQueryService
 |----|------|
 | `theme_direction` | 炒作方向（题材） |
 | `theme_stock` | 个股条目（`theme_id` 必填，`code`/`name` 直接存本表） |
+| `limit_up_pool` | 涨停股池（题材 × 发酵日） |
+| `limit_up_pool_stock` | 涨停股池个股（基准日、累计涨幅、是否已加入人气股池） |
+| `midforce_theme` | 中军股池题材 |
+| `midforce_stock` | 中军股池个股（名称、代码） |
 
 表间无外键，关联由应用层维护。
 
@@ -245,6 +253,124 @@ McpQueryService
 **返回：** `ThemeTreeOut`（结构同 5.1.1 单个元素）
 
 **错误：** 题材不存在时返回 `{"error": "题材 {id} 不存在"}`
+
+---
+
+#### 5.1.3 list_limit_up_pools
+
+查询涨停股池列表（进行中的池在前，同组按发酵日倒序）。
+
+**参数：** 无
+
+**返回：** 数组，每个池包含：
+
+| 字段 | 说明 |
+|------|------|
+| `pool_id` | 池 ID，供 5.1.4 查询池内个股 |
+| `theme_name` | 题材名 |
+| `ferment_date` | **发酵日**（`YYYY-MM-DD`），用于区分同一题材的不同炒作轮次 |
+| `limit_up_count` | 建池当日该题材涨停家数（建池后不变） |
+| `last_limit_up_count` / `last_count_date` | 最近一次同步的涨停家数与同步日 |
+| `stock_count` / `added_count` | 池内个股数 / 已加入人气股池数 |
+| `status` | `active` / `archived` |
+| `last_run_at` / `last_run_status` / `last_run_error` | 最近更新任务的执行时间、结果与错误 |
+
+```json
+[
+  {
+    "pool_id": 3,
+    "theme_name": "芯片",
+    "ferment_date": "2026-11-30",
+    "limit_up_count": 34,
+    "last_limit_up_count": 34,
+    "last_count_date": "2026-11-30",
+    "stock_count": 34,
+    "added_count": 0,
+    "status": "active",
+    "last_run_at": null,
+    "last_run_status": null,
+    "last_run_error": null
+  }
+]
+```
+
+---
+
+#### 5.1.4 list_limit_up_pool_stocks
+
+查询指定涨停股池内的个股，按**累计涨幅从大到小**排序（无价格的排最后）。
+
+**参数：**
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| `pool_id` | int | 是 | — | 涨停池 ID（来自 5.1.3） |
+| `limit` | int | 否 | `10` | 单次返回条数，取值 1~200 |
+
+**返回：** 数组，每个个股仅含以下字段：
+
+| 字段 | 说明 |
+|------|------|
+| `name` | 个股名称 |
+| `code` | 个股代码 |
+| `base_date` | 基准日（发酵日前一交易日，`YYYY-MM-DD`），无行情时为 `null` |
+| `cumulative_pct` | 累计涨幅（百分数，如 `20.01` 表示 +20.01%），无行情时为 `null` |
+| `added_to_popular` | 是否已加入人气股池 |
+
+```json
+[
+  {
+    "name": "九州一轨",
+    "code": "688485",
+    "base_date": "2026-11-27",
+    "cumulative_pct": 20.01,
+    "added_to_popular": false
+  }
+]
+```
+
+**错误：** 池不存在时返回 `{"error": "涨停股池 {id} 不存在"}`
+
+---
+
+#### 5.1.5 list_midforce_pools
+
+查询中军股池题材列表（按排序号）。
+
+**参数：** 无
+
+**返回：**
+
+| 字段 | 说明 |
+|------|------|
+| `theme_id` | 中军题材 ID，供 5.1.6 使用 |
+| `theme_name` | 题材名 |
+| `stock_count` / `added_count` | 个股数 / 已加入人气股池数 |
+| `remark` | 备注 |
+
+```json
+[{"theme_id": 2, "theme_name": "机器人", "stock_count": 1, "added_count": 0, "remark": null}]
+```
+
+---
+
+#### 5.1.6 list_midforce_pool_stocks
+
+查询指定中军题材下的个股，仅返回**名称与代码**。
+
+**参数：**
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `theme_id` | int | 是 | 中军题材 ID（来自 5.1.5） |
+
+**返回：**
+
+```json
+[{"name": "三花智控", "code": "002050"}]
+```
+
+**错误：** 题材不存在时返回 `{"error": "中军题材 {id} 不存在"}`
 
 ---
 
@@ -461,9 +587,13 @@ uv pip install -e ".[dev]"
 |---|------|------|
 | 1 | `list_main_rotation_trees` | 查询 |
 | 2 | `get_theme_tree` | 查询 |
-| 3 | `create_theme` | 新增 |
-| 4 | `create_theme_stock` | 新增 |
-| 5 | `update_theme` | 更新 |
-| 6 | `update_theme_stock` | 更新 |
-| 7 | `delete_theme_stock` | 删除 |
-| 8 | `delete_theme` | 删除 |
+| 3 | `list_limit_up_pools` | 查询 |
+| 4 | `list_limit_up_pool_stocks` | 查询 |
+| 5 | `list_midforce_pools` | 查询 |
+| 6 | `list_midforce_pool_stocks` | 查询 |
+| 7 | `create_theme` | 新增 |
+| 8 | `create_theme_stock` | 新增 |
+| 9 | `update_theme` | 更新 |
+| 10 | `update_theme_stock` | 更新 |
+| 11 | `delete_theme_stock` | 删除 |
+| 12 | `delete_theme` | 删除 |
