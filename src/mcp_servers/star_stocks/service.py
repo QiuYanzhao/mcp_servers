@@ -97,10 +97,10 @@ class StarStocksService(BaseMCPServer):
         @self._tool()
         def list_limit_up_pool_stocks(pool_id: int, limit: int = 10) -> str:
             """
-            查询指定涨停股池内的个股，按累计涨幅从大到小排序。
+            查询指定涨停股池内的个股，按累计涨幅从大到小排序（无价格的排最后，同涨幅按代码升序）。
             返回个股名称、代码、基准日（base_date）、累计涨幅（cumulative_pct，百分数）、
             是否已加入人气股池（added_to_popular）。
-            limit 为单次返回条数，默认 10，取值 1~200。
+            limit 为单次返回条数，默认 10，取值 1~200；截取按上述排序进行，翻页时顺序稳定。
             """
             try:
                 with db_session() as db:
