@@ -6,11 +6,14 @@
 """
 
 import logging
+from datetime import date
 from typing import Literal
 
 from star_stocks.database import db_session
 from star_stocks.models import ThemeStock
 from star_stocks.schemas import (
+    RhythmCellUpsert,
+    RhythmNodeType,
     ThemeCreate,
     ThemeMcpUpdate,
     ThemeOut,
@@ -21,6 +24,7 @@ from star_stocks.schemas import (
     ThemeUpdate,
 )
 from star_stocks.services.mcp_query import McpQueryService
+from star_stocks.services.rhythm import RhythmError, ThemeRhythmService
 from star_stocks.services import (
     ThemeService,
     ThemeStockService,
@@ -39,7 +43,7 @@ class StarStocksService(BaseMCPServer):
     """star_stocks 数据维护 MCP 服务。"""
 
     def __init__(self):
-        super().__init__("star-stocks", "2.3.0")
+        super().__init__("star-stocks", "2.4.0")
         self.register_tools()
         logger.info("star_stocks MCP 服务初始化完成")
 
@@ -265,4 +269,49 @@ class StarStocksService(BaseMCPServer):
                     return ok({"deleted": True, "theme_id": theme_id})
             except Exception as e:
                 logger.exception("delete_theme failed")
+                return err(str(e))
+
+        # ── 行情节奏 ──
+
+        @self._tool()
+        def get_rotation_rhythm(days: int = 4, include_main_line: bool = False) -> str:
+            """
+            查询轮动题材近 N 个「有内容的交易日」的行情节奏（节点 + 内容），用于判断小周期位置。
+            """
+            try:
+                with db_session() as db:
+                    data = McpQueryService.get_rotation_rhythm(
+                        db, days=days, include_main_line=include_main_line
+                    )
+                    return ok(data)
+            except Exception as e:
+                logger.exception("get_rotation_rhythm failed")
+                return err(str(e))
+
+        @self._tool()
+        def save_rhythm_cell(
+            trade_date: str,
+            theme: str,
+            node: RhythmNodeType,
+            content: str,
+        ) -> str:
+            """
+            写入或覆盖某题材某交易日的行情节奏（同一日期同一题材唯一，重复写入即覆盖）。
+            """
+            try:
+                data = RhythmCellUpsert(
+                    trade_date=date.fromisoformat(trade_date.strip()),
+                    theme=theme,
+                    node=node,
+                    content=content,
+                )
+            except ValueError as e:
+                return err(f"参数校验失败：{e}")
+            try:
+                with db_session() as db:
+                    return ok(ThemeRhythmService.upsert(db, data))
+            except RhythmError as e:
+                return err(str(e))
+            except Exception as e:
+                logger.exception("save_rhythm_cell failed")
                 return err(str(e))
