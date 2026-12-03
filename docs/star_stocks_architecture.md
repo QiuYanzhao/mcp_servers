@@ -402,9 +402,9 @@ McpQueryService
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | `theme_id` | int | 是 | — | 所属题材 ID |
-| `stock_type` | StockType | 是 | — | 个股角色（身位板/中军/空间龙） |
 | `code` | str | 是 | — | 证券代码，最长 10 字符 |
 | `name` | str | 是 | — | 股票名称，最长 64 字符 |
+| `stock_type` | StockType \| null | 否 | `null` | 个股角色（身位板/中军/空间龙）；留空 = 普通人气股（角色为空） |
 | `is_distinctive` | bool | 否 | `false` | 是否最具辨识度 |
 | `remark` | str \| null | 否 | `null` | 备注 |
 

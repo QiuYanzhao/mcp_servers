@@ -84,8 +84,9 @@ class StarStocksService(BaseMCPServer):
         def list_limit_up_pools() -> str:
             """
             查询涨停股池列表（按进行中优先、发酵日倒序）。
-            每个池返回 pool_id、题材名、发酵日 ferment_date（区分同一题材的不同炒作轮次）、
-            建池涨停家数、最近同步家数、池内个股数、已加入人气股池数、启停与最近运行状态。
+            每个池返回 pool_id、股池名称、匹配的涨停原因 match_themes（列表，可能多个）、
+            发酵日 ferment_date（区分同一题材的不同炒作轮次）、建池涨停家数、最近同步家数、
+            池内个股数、已加入人气股池数、启停与最近运行状态。
             """
             try:
                 with db_session() as db:
@@ -167,13 +168,13 @@ class StarStocksService(BaseMCPServer):
         @self._tool()
         def create_theme_stock(
             theme_id: int,
-            stock_type: StockType,
             code: str,
             name: str,
+            stock_type: StockType | None = None,
             is_distinctive: bool = False,
             remark: str | None = None,
         ) -> str:
-            """向指定题材下新增个股（不可设置评分）。"""
+            """向指定题材下新增个股（不可设置评分）；stock_type 留空 = 普通人气股（角色为空）。"""
             try:
                 data = ThemeStockCreate(
                     theme_id=theme_id,

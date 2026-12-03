@@ -76,7 +76,12 @@ class TestStarStocksService:
 
         assert "theme_id" in params["required"]
         assert "sub_direction_id" not in params["properties"]
-        assert params["properties"]["stock_type"]["enum"] == ["身位板", "中军", "空间龙"]
+        stock_type_schema = params["properties"]["stock_type"]
+        enum = stock_type_schema.get("enum") or next(
+            (b["enum"] for b in stock_type_schema.get("anyOf", []) if "enum" in b), None
+        )
+        assert enum == ["身位板", "中军", "空间龙"]
+        assert "stock_type" not in params["required"], "stock_type 应可留空（普通人气股）"
 
     @patch("mcp_servers.star_stocks.service.db_session")
     def test_create_theme_stock_rejects_legacy_role(self, mock_db_session):
@@ -89,6 +94,13 @@ class TestStarStocksService:
         result = fn(theme_id=1, stock_type="人气股", code="600519", name="贵州茅台")
         payload = json.loads(result)
         assert "error" in payload
+
+    def test_create_theme_stock_accepts_null_role(self):
+        """stock_type 留空 → 建普通人气股（角色为空），不再强制三选一。"""
+        from star_stocks.schemas import ThemeStockCreate
+
+        data = ThemeStockCreate(theme_id=1, code="600519", name="贵州茅台")
+        assert data.stock_type is None
 
 
 def test_start_script_exists():
